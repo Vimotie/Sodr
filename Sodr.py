@@ -13,8 +13,18 @@ APP_NAME="Sodr"
 import base64, random, tkinter.font as tkfont
 import assets
 
-BG=PANEL=PANEL2="#ffffff"; TEXT=ACCENT="#141212"; MUTED="#57514f"
+BG=PANEL=PANEL2="#18171b"; TEXT=ACCENT="#e6e1d8"; MUTED="#9f9a93"
+DIM="#5c5955"; HOVER="#2c2b31"
 FONT="Neucha"
+
+def dark_title(win):
+    if sys.platform!="win32": return
+    try:
+        import ctypes
+        win.update_idletasks()
+        hwnd=ctypes.windll.user32.GetParent(win.winfo_id())
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd,20,ctypes.byref(ctypes.c_int(1)),4)
+    except Exception: pass
 
 def load_font():
     try:
@@ -51,11 +61,11 @@ class SketchButton(tk.Canvas):
         self.bind("<FocusIn>",lambda e:self.set_hover(True)); self.bind("<FocusOut>",lambda e:self.set_hover(False))
     def draw(self):
         self.delete("all"); w,h=self.w,self.h
-        ink=TEXT if self.enabled else "#aaa4a1"
+        ink=TEXT if self.enabled else DIM
         if self.filled: self.create_rectangle(4,4,w-4,h-4,fill=ink,outline=ink)
-        elif self.hover and self.enabled: self.create_rectangle(4,4,w-4,h-4,fill="#ecebe8",outline="")
+        elif self.hover and self.enabled: self.create_rectangle(4,4,w-4,h-4,fill=HOVER,outline="")
         sketch_rect(self,4,4,w-4,h-4,3 if self.hover else 2,seed=len(self.text),color=ink)
-        self.create_text(w/2,h/2,text=self.text,font=self.f,fill="#ffffff" if self.filled else ink)
+        self.create_text(w/2,h/2,text=self.text,font=self.f,fill=BG if self.filled else ink)
     def set_hover(self,value): self.hover=value; self.draw()
     def click(self,event):
         inside=str(event.type)!="ButtonRelease" or (0<=event.x<=self.w and 0<=event.y<=self.h)
@@ -71,6 +81,14 @@ FFMPEG_EXE=FFMPEG_DIR/"bin"/"ffmpeg.exe"
 FFPROBE_EXE=FFMPEG_DIR/"bin"/"ffprobe.exe"
 DENO_DIR=TOOLS_DIR/"deno"
 DENO_EXE=DENO_DIR/"deno.exe"
+
+def load_state():
+    try: return json.loads((APP_DIR/"state.json").read_text(encoding="utf-8"))
+    except (OSError,ValueError): return {}
+
+def save_state(state):
+    try: APP_DIR.mkdir(parents=True,exist_ok=True); (APP_DIR/"state.json").write_text(json.dumps(state),encoding="utf-8")
+    except OSError: pass
 
 def run_command(args, capture=True):
     try:
@@ -146,14 +164,6 @@ def install_deno(progress):
     archive.unlink(missing_ok=True)
     progress(100,"Deno установлен.")
 
-def parse_time(text):
-    text=text.strip().replace(",",".")
-    if not text: return None
-    if not re.fullmatch(r"(\d+:){0,2}\d+(\.\d+)?",text): raise ValueError(f"Не понимаю время «{text}». Примеры: 90, 1:30, 1:02:05")
-    total=0.0
-    for part in text.split(":"): total=total*60+float(part)
-    return total
-
 def version_tuple(v): return tuple(int(x) for x in re.findall(r"\d+",v))
 
 def find_update():
@@ -186,30 +196,66 @@ def remove_old_exe(tries=20):
         try: Path(sys.executable).with_suffix(".old").unlink(missing_ok=True); return
         except OSError: time.sleep(0.5)
 
+class TimeInput(tk.Frame):
+    """Часы : минуты : секунды со стрелками; 59 + 1 переносится в старший разряд."""
+    def __init__(self,parent):
+        super().__init__(parent,bg=PANEL)
+        self.entries=[]
+        check=(self.register(lambda v:v=="" or (v.isdigit() and len(v)<=4)),"%P")
+        for col,(unit,label) in enumerate(((3600,"ч"),(60,"мин"),(1,"сек"))):
+            for row,(sign,arrow) in ((0,(1,"▲")),(2,(-1,"▼"))):
+                tk.Button(self,text=arrow,command=lambda d=sign*unit:self.step(d),repeatdelay=400,repeatinterval=80,
+                          bg=BG,fg=MUTED,activebackground=HOVER,activeforeground=TEXT,relief="flat",bd=0,
+                          cursor="hand2",font=(FONT,9),pady=0).grid(row=row,column=col*2,sticky="ew")
+            e=tk.Entry(self,width=4 if unit==3600 else 3,justify="center",bg=BG,fg=TEXT,insertbackground=TEXT,relief="flat",
+                       highlightthickness=2,highlightbackground=DIM,highlightcolor=TEXT,font=(FONT,15),
+                       validate="key",validatecommand=check)
+            e.insert(0,"00");e.grid(row=1,column=col*2)
+            e.bind("<FocusOut>",lambda ev:self.show(self.get()))
+            e.bind("<Up>",lambda ev,d=unit:self.step(d));e.bind("<Down>",lambda ev,d=unit:self.step(-d))
+            tk.Label(self,text=label,bg=PANEL,fg=MUTED,font=(FONT,10)).grid(row=3,column=col*2)
+            if col<2: tk.Label(self,text=":",bg=PANEL,fg=TEXT,font=(FONT,15)).grid(row=1,column=col*2+1,padx=2)
+            self.entries.append(e)
+    def get(self):
+        h,m,sec=(int(e.get() or 0) for e in self.entries)
+        return h*3600+min(m,59)*60+min(sec,59)
+    def show(self,total):
+        for e,v in zip(self.entries,(total//3600,total//60%60,total%60)):
+            e.delete(0,"end");e.insert(0,f"{v:02d}")
+    def step(self,delta): self.show(max(0,self.get()+delta))
+
 class Sodr:
     def __init__(self,root):
         self.root=root; root.title("Sodr"); root.configure(bg=BG)
         k=root.winfo_fpixels("1i")/96
         w=min(int(850*k),root.winfo_screenwidth()-40); h=min(int(960*k),root.winfo_screenheight()-90)
         root.geometry(f"{w}x{h}"); root.minsize(min(int(740*k),w),min(int(500*k),h)); self.k=k
-        self.busy=False; self.start=tk.StringVar(); self.end=tk.StringVar()
+        self.busy=False; self.working=False; self.real=0.0; self.label=""
         self.info=None; self.destination=tk.StringVar(value=str(Path.home()/"Downloads"))
         self.mode=tk.StringVar(value="Видео"); self.format_choice=tk.StringVar(value="MP4"); self.quality=tk.StringVar(value="Лучшее доступное")
         self.status=tk.StringVar(value="Проверка компонентов…"); self.progress=tk.DoubleVar(value=0)
         self._style(); self._build()
+        root.bind_all("<Control-KeyPress>",self.layout_keys)
+        dark_title(root)
         root.after(250,self.startup_check)
         threading.Thread(target=remove_old_exe,daemon=True).start()
         root.after(400,self.check_app_update)
+    def layout_keys(self,e):
+        # На русской раскладке Tk не узнаёт Ctrl+V: смотрим на код клавиши, а не на букву
+        if e.keysym.lower() in ("v","c","x","a"): return None
+        event={86:"<<Paste>>",67:"<<Copy>>",88:"<<Cut>>",65:"<<SelectAll>>"}.get(e.keycode)
+        if event: e.widget.event_generate(event); return "break"
     def _style(self):
         s=ttk.Style()
         try:s.theme_use("clam")
         except:pass
         ink=dict(bordercolor=TEXT,lightcolor=BG,darkcolor=BG)
         s.configure("TCombobox",fieldbackground=BG,background=BG,foreground=TEXT,arrowcolor=TEXT,padding=5,**ink)
-        s.map("TCombobox",fieldbackground=[("disabled",BG),("readonly",BG)],foreground=[("disabled","#aaa4a1"),("readonly",TEXT)],
-              selectbackground=[("readonly",BG)],selectforeground=[("readonly",TEXT)],bordercolor=[("disabled","#aaa4a1")],arrowcolor=[("disabled","#aaa4a1")])
+        s.map("TCombobox",fieldbackground=[("disabled",BG),("readonly",BG)],foreground=[("disabled",DIM),("readonly",TEXT)],
+              selectbackground=[("readonly",BG)],selectforeground=[("readonly",TEXT)],bordercolor=[("disabled",DIM)],arrowcolor=[("disabled",DIM)])
         s.configure("Horizontal.TProgressbar",troughcolor=BG,background=TEXT,bordercolor=TEXT,lightcolor=TEXT,darkcolor=TEXT,thickness=18)
-        s.configure("Vertical.TScrollbar",background=BG,troughcolor="#ecebe8",arrowcolor=TEXT,**ink)
+        s.configure("Vertical.TScrollbar",background=HOVER,troughcolor=BG,arrowcolor=MUTED,bordercolor=BG,lightcolor=HOVER,darkcolor=HOVER)
+        s.map("Vertical.TScrollbar",background=[("active",DIM),("disabled",BG)])
         for key,value in (("font",(FONT,13)),("background",BG),("foreground",TEXT),("selectBackground",TEXT),("selectForeground",BG)):
             self.root.option_add("*TCombobox*Listbox."+key,value)
         self.icons=[tk.PhotoImage(data=d) for d in assets.ICONS]
@@ -232,11 +278,13 @@ class Sodr:
         key=min(assets.FRAMES,key=lambda x:abs(x-self.k))
         self.frames=[tk.PhotoImage(data=d) for d in assets.FRAMES[key]]
         label=tk.Label(parent,image=self.frames[0],bg=BG,bd=0);label.pack(side="right")
+        shown=[0]
         def beat():
+            if self.root.state()=="iconic": label.after(500,beat);return   # свёрнуто — не тратим ресурсы
             t=time.monotonic()%1.2                    # два удара, потом пауза
-            pulse=min(1,sum(math.exp(-((t-x)/0.07)**2) for x in (0.15,0.42)))
-            label.configure(image=self.frames[round(pulse*5)])
-            label.after(33,beat)
+            frame=round(min(1,sum(math.exp(-((t-x)/0.07)**2) for x in (0.15,0.42)))*5)
+            if frame!=shown[0]: shown[0]=frame;label.configure(image=self.frames[frame])
+            label.after(40,beat)
         beat()
     def _build(self):
         body=self._body()
@@ -270,15 +318,14 @@ class Sodr:
         br=tk.Frame(bp,bg=PANEL);br.pack(fill="x")
         self.download_btn=self.button(br,"Скачать",self.download,large=True);self.download_btn.pack(side="left")
         self.button(br,"Открыть папку",self.open_folder,True).pack(side="left",padx=10)
-        self.button(br,"Проверить компоненты",self.startup_check,True).pack(side="right")
+        self.button(br,"Проверить компоненты",lambda:self.startup_check(True),True).pack(side="right")
         tk.Label(self.footer,text=f"Загружайте материалы, на которые у вас есть права. • версия {VERSION}",bg=BG,fg=MUTED,font=(FONT,11)).pack(pady=(0,4))
     def clip_panel(self,cp):
-        tk.Label(cp,text="ФРАГМЕНТ (необязательно)",font=(FONT,12,"bold"),fg=MUTED,bg=PANEL).pack(anchor="w")
-        row=tk.Frame(cp,bg=PANEL);row.pack(fill="x",pady=(8,0))
-        for label,var in (("С",self.start),("По",self.end)):
-            tk.Label(row,text=label,bg=PANEL,fg=MUTED,font=(FONT,13)).pack(side="left",padx=(0,8))
-            tk.Entry(row,textvariable=var,width=10,bg=PANEL2,fg=TEXT,insertbackground=TEXT,relief="flat",highlightthickness=2,highlightbackground=TEXT,highlightcolor=TEXT,font=(FONT,14),justify="center").pack(side="left",ipady=6,padx=(0,18))
-        tk.Label(row,text="Например 1:30 и 2:45. Пусто — всё видео.",bg=PANEL,fg=MUTED,font=(FONT,12)).pack(side="left")
+        tk.Label(cp,text="ФРАГМЕНТ (по нулям — всё видео)",font=(FONT,12,"bold"),fg=MUTED,bg=PANEL).pack(anchor="w")
+        row=tk.Frame(cp,bg=PANEL);row.pack(anchor="w",pady=(4,0))
+        for attr,label in (("start","С"),("end","По")):
+            tk.Label(row,text=label,bg=PANEL,fg=TEXT,font=(FONT,14)).pack(side="left",padx=(0,8))
+            box=TimeInput(row);box.pack(side="left",padx=(0,36));setattr(self,attr,box)
     def panel(self,parent):
         frame=tk.Frame(parent,bg=PANEL,padx=20,pady=11)
         c=tk.Canvas(frame,bg=PANEL,highlightthickness=0)
@@ -298,45 +345,49 @@ class Sodr:
         self.format_cb.configure(values=vals);self.format_choice.set(vals[0])
         if self.mode.get()=="Видео": self.quality.set("Лучшее доступное");self.quality_cb.configure(state="readonly")
         else: self.quality.set("—");self.quality_cb.configure(state="disabled")
-    def startup_check(self):
-        self.status.set("Проверяю компоненты и обновления…")
-        threading.Thread(target=self.check_worker,daemon=True).start()
-    def check_worker(self):
+    def startup_check(self,force=False):
+        self.status.set("Проверяю компоненты…")
+        threading.Thread(target=self.check_worker,args=(force,),daemon=True).start()
+    def check_worker(self,force=False):
+        state=load_state()
+        current=None
+        if YT_DLP_EXE.exists():
+            stamp=YT_DLP_EXE.stat().st_mtime
+            if state.get("stamp")==stamp: current=state.get("version")
+        if not current:
+            current=yt_dlp_version()
+            if current and YT_DLP_EXE.exists(): state.update(stamp=YT_DLP_EXE.stat().st_mtime,version=current)
+        latest=state.get("latest")
+        if force or not latest or time.time()-state.get("checked",0)>12*3600:
+            try: latest=get_latest_yt_dlp(); state.update(latest=latest,checked=time.time())
+            except Exception: pass
+        save_state(state)
         rows=[]
-        try:
-            latest=get_latest_yt_dlp()
-        except Exception as e:latest=None; neterr=str(e)
-        current=yt_dlp_version()
         if not current: rows.append(("yt-dlp","Не установлен",True))
-        elif latest and current!=latest: rows.append(("yt-dlp",f"{current} → {latest}",True))
-        else: rows.append(("yt-dlp",current+" (актуален)" if latest else current+" (версия не проверена)",False))
-        ff=ffmpeg_version()
-        if not ff: rows.append(("FFmpeg","Не установлен",True))
-        else:
-            rows.append(("FFmpeg",ff+" (локальная проверка)",False))
-        deno=DENO_EXE.exists() or shutil.which("deno")
-        rows.append(("Deno (нужен для YouTube)","Установлен" if deno else "Не установлен",not deno))
-        self.root.after(0,lambda:self.show_components(rows))
+        elif latest and version_tuple(latest)>version_tuple(current): rows.append(("yt-dlp",f"{current} → {latest}",True))
+        if not (FFMPEG_EXE.exists() or shutil.which("ffmpeg")): rows.append(("FFmpeg","Не установлен",True))
+        if not (DENO_EXE.exists() or shutil.which("deno")): rows.append(("Deno (нужен для YouTube)","Не установлен",True))
+        def done():
+            if rows: self.show_components(rows)
+            else: self.status.set("Всё установлено и актуально." if force else "Готово к работе.")
+        self.root.after(0,done)
     def show_components(self,rows):
-        missing=[r for r in rows if r[2]]
-        win=tk.Toplevel(self.root);win.title("Проверка компонентов — Sodr");win.resizable(False,False);win.configure(bg=BG);win.transient(self.root);win.grab_set()
+        missing=rows
+        win=tk.Toplevel(self.root);win.title("Проверка компонентов — Sodr");win.resizable(False,False);dark_title(win);win.configure(bg=BG);win.transient(self.root);win.grab_set()
         tk.Label(win,text="Компоненты Sodr",font=(FONT,21,"bold"),fg=TEXT,bg=BG).pack(anchor="w",padx=20,pady=(20,8))
-        tk.Label(win,text="Проверка завершена. При необходимости можно установить или обновить.",font=(FONT,12),fg=MUTED,bg=BG,wraplength=470,justify="left").pack(anchor="w",padx=20)
+        tk.Label(win,text="Нужно установить или обновить:",font=(FONT,12),fg=MUTED,bg=BG,wraplength=470,justify="left").pack(anchor="w",padx=20)
         listbox=tk.Frame(win,bg=PANEL,padx=14,pady=12);listbox.pack(fill="x",padx=20,pady=15)
         for name,version,need in rows:
             line=tk.Frame(listbox,bg=PANEL);line.pack(fill="x",pady=4)
             tk.Label(line,text=name,font=(FONT,13,"bold"),fg=TEXT,bg=PANEL).pack(side="left")
             tk.Label(line,text=version,fg=TEXT if need else MUTED,bg=PANEL,font=(FONT,12)).pack(side="right")
         actions=tk.Frame(win,bg=BG);actions.pack(fill="x",padx=20,pady=5)
-        if missing:
-            self.button(actions,"Установить / обновить",lambda:self.run_updates(win,missing),large=True).pack(side="left")
-        else:
-            tk.Label(actions,text="Всё необходимое установлено.",fg=TEXT,bg=BG,font=(FONT,13,"bold")).pack(side="left")
+        self.button(actions,"Установить / обновить",lambda:self.run_updates(win,missing),large=True).pack(side="left")
         self.button(actions,"Закрыть",win.destroy,True).pack(side="right")
         self.status.set("Проверка компонентов завершена.")
     def run_updates(self,win,items):
         win.destroy()
-        update=tk.Toplevel(self.root);update.title("Установка компонентов — Sodr");update.minsize(int(500*self.k),int(280*self.k));update.configure(bg=BG);update.transient(self.root);update.grab_set()
+        update=tk.Toplevel(self.root);update.title("Установка компонентов — Sodr");update.minsize(int(500*self.k),int(280*self.k));dark_title(update);update.configure(bg=BG);update.transient(self.root);update.grab_set()
         tk.Label(update,text="Установка и обновление",font=(FONT,19,"bold"),fg=TEXT,bg=BG).pack(anchor="w",padx=20,pady=(20,10))
         msg=tk.StringVar(value="Подготовка…")
         tk.Label(update,textvariable=msg,fg=MUTED,bg=BG).pack(anchor="w",padx=20,pady=5)
@@ -360,49 +411,65 @@ class Sodr:
                 self.busy=False
                 self.root.after(0,lambda:self.status.set("Проверка/установка компонентов завершена."))
         threading.Thread(target=worker,daemon=True).start()
+    def progress_start(self,label,expected):
+        self.real=0.0; self.shown=0.0; self.label=label; self.expected=max(5,expected)
+        self.progress.set(0)
+        if not self.working: self.working=True; self.tick()
+    def tick(self):
+        if not self.working: return
+        self.shown=max(self.shown,self.real)
+        # настоящих цифр нет или они застыли — понемногу ползём по оценке
+        ceiling=min(99,self.real+8) if self.real else 95
+        if ceiling>self.shown: self.shown+=(ceiling-self.shown)*min(1,0.2/self.expected*1.5)
+        self.progress.set(self.shown);self.status.set(f"{self.label}: {self.shown:.0f}%")
+        self.root.after(200,self.tick)
+    def progress_stop(self,ok,text):
+        self.working=False
+        self.progress.set(100 if ok else 0);self.status.set(text)
     def fetch_info(self):
         url=self.url.get().strip()
         if not url:messagebox.showwarning("Нет ссылки","Вставьте ссылку на видео.");return
         exe=str(YT_DLP_EXE) if YT_DLP_EXE.exists() else shutil.which("yt-dlp")
         if not exe:messagebox.showerror("yt-dlp отсутствует","Откройте «Проверить компоненты» и установите yt-dlp.");return
-        self.status.set("Получаю информацию…");self.download_btn.configure(state="disabled")
+        self.progress_start("Получаю информацию",8);self.download_btn.configure(state="disabled")
         threading.Thread(target=self.fetch_worker,args=(url,exe),daemon=True).start()
     def fetch_worker(self,url,exe):
         try:
-            cmd=[exe,"--encoding","utf-8","-J","--no-warnings","--skip-download",url]
+            cmd=[exe,"--encoding","utf-8","--no-playlist","-J","--no-warnings","--skip-download",url]
             r=run_command(cmd)
             if not r or r.returncode!=0:raise RuntimeError((r.stderr if r else "Не удалось запустить yt-dlp"))
-            info=json.loads(r.stdout);self.info=info
+            info=json.loads(r.stdout);self.info=info;self.info_url=url
             dur=info.get("duration");duration=f"{int(dur//60)}:{int(dur%60):02d}" if dur else "—"
             count=sum(1 for f in info.get("formats",[]) if f.get("height"))
             self.root.after(0,lambda:self.details.configure(text=f"{info.get('title','Без названия')}\nДлительность: {duration} • Видео-потоков: {count}",fg=TEXT))
-            self.root.after(0,lambda:self.status.set("Информация получена. Можно скачивать."))
-        except Exception as e:self.root.after(0,lambda:messagebox.showerror("Ошибка получения информации",str(e)))
+            self.root.after(0,lambda:self.progress_stop(True,"Информация получена. Можно скачивать."))
+        except Exception as e:
+            text=str(e)[-900:]
+            self.root.after(0,lambda:(self.progress_stop(False,"Ошибка."),messagebox.showerror("Ошибка получения информации",text)))
         finally:self.root.after(0,lambda:self.download_btn.configure(state="normal"))
     def download(self):
         if self.busy: messagebox.showinfo("Sodr","Подождите: идёт установка или обновление.");return
-        if not self.info:messagebox.showinfo("Сначала информация","Сначала нажмите «Получить информацию».");return
+        if not self.info or self.url.get().strip()!=self.info_url:messagebox.showinfo("Сначала информация","Сначала нажмите «Получить информацию».");return
         dest=self.destination.get().strip()
         if not dest:messagebox.showwarning("Папка не выбрана","Выберите папку.");return
-        try:
-            start,end=parse_time(self.start.get()),parse_time(self.end.get())
-            dur=self.info.get("duration")
-            if end is not None and end<=(start or 0): raise ValueError("Конец фрагмента должен быть позже начала.")
-            if dur and start is not None and start>=dur: raise ValueError("Начало фрагмента позже конца видео.")
-        except ValueError as e: messagebox.showwarning("Фрагмент",str(e));return
-        clip=None if start is None and end is None else (start or 0,end)
+        start,end=self.start.get(),self.end.get() or None
+        dur=self.info.get("duration")
+        if end is not None and end<=start: messagebox.showwarning("Фрагмент","Конец фрагмента должен быть позже начала.");return
+        if dur and start>=dur: messagebox.showwarning("Фрагмент","Начало фрагмента позже конца видео.");return
+        clip=None if not start and end is None else (start,end)
         if clip and not (FFMPEG_EXE.exists() or shutil.which("ffmpeg")):
             messagebox.showwarning("Нужен FFmpeg","Для фрагмента установите FFmpeg («Проверить компоненты»).");return
-        os.makedirs(dest,exist_ok=True);self.download_btn.configure(state="disabled");self.progress.set(0);self.busy=True
-        if clip: self.bar.configure(mode="indeterminate");self.bar.start(12)
-        threading.Thread(target=self.download_worker,args=(dest,clip),daemon=True).start()
+        os.makedirs(dest,exist_ok=True);self.download_btn.configure(state="disabled");self.busy=True
+        length=((end or dur or 0)-start) if clip else 0      # длина фрагмента в секундах
+        self.progress_start("Скачиваю",length*0.7+8 if clip else min(600,(dur or 240)/6))
+        threading.Thread(target=self.download_worker,args=(dest,clip,length if clip else 0),daemon=True).start()
     def stop_bar(self):
-        self.bar.stop();self.bar.configure(mode="determinate");self.busy=False
+        self.working=False;self.busy=False
         self.download_btn.configure(state="normal")
-    def download_worker(self,dest,clip=None):
+    def download_worker(self,dest,clip=None,length=0):
         exe=str(YT_DLP_EXE) if YT_DLP_EXE.exists() else shutil.which("yt-dlp")
         mode=self.mode.get();fmt=self.format_choice.get();quality=self.quality.get()
-        args=[exe,"--newline","--no-warnings","--encoding","utf-8","-o",os.path.join(dest,"%(title)s.%(ext)s")]
+        args=[exe,"--newline","--no-playlist","-N","4","--no-warnings","--encoding","utf-8","-o",os.path.join(dest,"%(title)s.%(ext)s")]
         if mode=="Только аудио":
             args+=["-f","bestaudio/best","-x","--audio-format",fmt.lower()]
         else:
@@ -419,20 +486,31 @@ class Sodr:
             args+=["--download-sections",f"*{a}-{b if b is not None else 'inf'}","--force-keyframes-at-cuts"]
         args+=[self.url.get().strip()]
         try:
-            self.root.after(0,lambda:self.status.set("Вырезаю фрагмент…" if clip else "Загрузка запущена…"))
-            errors=[]
+            errors=[]; streams=1; current=0
             proc=subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace",creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
             for line in proc.stdout:
                 if line.startswith("ERROR"): errors.append(line.strip())
-                m=re.search(r"(\d+(?:\.\d+)?)%",line)
-                if m and not clip:
-                    pct=float(m.group(1));self.root.after(0,lambda p=pct:self.progress.set(p));self.root.after(0,lambda p=pct:self.status.set(f"Загрузка: {p:.1f}%"))
+                found=re.search(r"Downloading \d+ format\(s\): (\S+)",line)
+                if found: streams=found[1].count("+")+1
+                if line.startswith("[download] Destination"): current+=1
+                percent=re.search(r"\[download\]\s+(\d+(?:\.\d+)?)%",line)
+                done=re.search(r"time=(\d+):(\d\d):(\d\d(?:\.\d+)?)",line)
+                value=None
+                if percent and not clip:
+                    part=float(percent[1])/100
+                    if streams>1: value=part*78 if current<=1 else 78+part*12    # видео, потом звук
+                    else: value=part*90
+                elif done and length:
+                    value=min(1,(int(done[1])*3600+int(done[2])*60+float(done[3]))/length)*95
+                elif line.startswith(("[Merger]","[ExtractAudio]","[VideoConvertor]","[Fixup")):
+                    value=92; self.label="Обрабатываю"
+                if value is not None: self.real=max(self.real,value)
             code=proc.wait()
             if code:raise RuntimeError("\n".join(errors[-3:])[:900] or f"yt-dlp завершился с кодом {code}.")
-            self.root.after(0,lambda:self.progress.set(100));self.root.after(0,lambda:self.status.set("Готово. Файл сохранён."))
+            self.root.after(0,lambda:self.progress_stop(True,"Готово. Файл сохранён."))
         except Exception as e:
             text=str(e)
-            self.root.after(0,lambda:(self.status.set("Ошибка загрузки."),messagebox.showerror("Ошибка загрузки",text)))
+            self.root.after(0,lambda:(self.progress_stop(False,"Ошибка загрузки."),messagebox.showerror("Ошибка загрузки",text)))
         finally:self.root.after(0,self.stop_bar)
     def check_app_update(self):
         def worker():
@@ -467,5 +545,6 @@ if __name__=="__main__":
         import ctypes
         try: ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception: ctypes.windll.user32.SetProcessDPIAware()
+    os.environ["PYINSTALLER_RESET_ENVIRONMENT"]="1"   # yt-dlp.exe тоже собран PyInstaller
     load_font()
     root=tk.Tk();Sodr(root);root.mainloop()
