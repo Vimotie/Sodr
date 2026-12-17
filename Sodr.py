@@ -319,9 +319,9 @@ class Sodr:
         self.download_btn=self.button(br,"Скачать",self.download,large=True);self.download_btn.pack(side="left")
         self.button(br,"Открыть папку",self.open_folder,True).pack(side="left",padx=10)
         self.button(br,"Проверить компоненты",lambda:self.startup_check(True),True).pack(side="right")
-        tk.Label(self.footer,text=f"Загружайте материалы, на которые у вас есть права. • версия {VERSION}",bg=BG,fg=MUTED,font=(FONT,11)).pack(pady=(0,4))
+        tk.Label(self.footer,text=f"Загружайте материалы, на которые у вас есть права)) • версия {VERSION}",bg=BG,fg=MUTED,font=(FONT,11)).pack(pady=(0,4))
     def clip_panel(self,cp):
-        tk.Label(cp,text="ФРАГМЕНТ (по нулям — всё видео)",font=(FONT,12,"bold"),fg=MUTED,bg=PANEL).pack(anchor="w")
+        tk.Label(cp,text="ФРАГМЕНТ (по нулям - всё видео)",font=(FONT,12,"bold"),fg=MUTED,bg=PANEL).pack(anchor="w")
         row=tk.Frame(cp,bg=PANEL);row.pack(anchor="w",pady=(4,0))
         for attr,label in (("start","С"),("end","По")):
             tk.Label(row,text=label,bg=PANEL,fg=TEXT,font=(FONT,14)).pack(side="left",padx=(0,8))
