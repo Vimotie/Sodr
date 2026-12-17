@@ -1,0 +1,28 @@
+name: Build Sodr.exe
+on:
+  release:
+    types: [published]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyinstaller==6.22.3
+      - name: Version info
+        shell: python
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          import os
+          with open("build_info.py", "w") as f:
+              f.write(f"REPO = {os.environ['GITHUB_REPOSITORY']!r}\nVERSION = {os.environ['TAG']!r}\n")
+      - run: python -c "import assets,base64; open('logo.ico','wb').write(base64.b64decode(assets.ICO))"
+      - run: pyinstaller --onefile --windowed --noupx --icon logo.ico --name Sodr Sodr.py
+      - run: gh release upload "${{ github.event.release.tag_name }}" dist/Sodr.exe --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
