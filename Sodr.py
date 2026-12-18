@@ -41,12 +41,13 @@ def sketch_rect(c,x1,y1,x2,y2,width=2,seed=1,color=TEXT):
     rnd=random.Random(seed)
     corners=[(x1,y1),(x2,y1),(x2,y2),(x1,y2),(x1,y1)]
     for pass_width in (width,1):
+        pts=[]
         for (ax,ay),(bx,by) in zip(corners,corners[1:]):
-            pts=[]
-            for i in range(5):
-                t=i/4
-                pts+=[ax+(bx-ax)*t+rnd.uniform(-1.8,1.8),ay+(by-ay)*t+rnd.uniform(-1.8,1.8)]
-            c.create_line(*pts,fill=color,width=pass_width,smooth=True,capstyle="round",tags="ink")
+            for i in range(4):                       # углы точные, середины чуть «гуляют»
+                t=i/4; j=0 if i==0 else 1
+                pts+=[ax+(bx-ax)*t+j*rnd.uniform(-0.7,0.7),ay+(by-ay)*t+j*rnd.uniform(-0.7,0.7)]
+        pts+=[x1,y1]
+        c.create_line(*pts,fill=color,width=pass_width,capstyle="round",joinstyle="round",tags="ink")
 
 class SketchButton(tk.Canvas):
     def __init__(self,parent,text,command,k,secondary=False,large=False):
@@ -56,6 +57,7 @@ class SketchButton(tk.Canvas):
         self.command=command; self.enabled=True; self.filled=not secondary
         self.w,self.h,self.f,self.text=w,h,f,text
         self.hover=False; self.draw()
+        self.bind("<Configure>",self.resized)
         self.bind("<Enter>",lambda e:self.set_hover(True)); self.bind("<Leave>",lambda e:self.set_hover(False))
         for key in ("<Return>","<space>","<ButtonRelease-1>"): self.bind(key,self.click)
         self.bind("<FocusIn>",lambda e:self.set_hover(True)); self.bind("<FocusOut>",lambda e:self.set_hover(False))
@@ -66,6 +68,8 @@ class SketchButton(tk.Canvas):
         elif self.hover and self.enabled: self.create_rectangle(4,4,w-4,h-4,fill=HOVER,outline="")
         sketch_rect(self,4,4,w-4,h-4,3 if self.hover else 2,seed=len(self.text),color=ink)
         self.create_text(w/2,h/2,text=self.text,font=self.f,fill=BG if self.filled else ink)
+    def resized(self,e):
+        if (e.width,e.height)!=(self.w,self.h): self.w,self.h=e.width,e.height; self.draw()
     def set_hover(self,value): self.hover=value; self.draw()
     def click(self,event):
         inside=str(event.type)!="ButtonRelease" or (0<=event.x<=self.w and 0<=event.y<=self.h)
@@ -198,23 +202,24 @@ def remove_old_exe(tries=20):
 
 class TimeInput(tk.Frame):
     """Часы : минуты : секунды со стрелками; 59 + 1 переносится в старший разряд."""
-    def __init__(self,parent):
+    def __init__(self,parent,caption):
         super().__init__(parent,bg=PANEL)
         self.entries=[]
+        tk.Label(self,text=caption,bg=PANEL,fg=TEXT,font=(FONT,14),width=3,anchor="w").grid(row=1,column=0,sticky="w")
         check=(self.register(lambda v:v=="" or (v.isdigit() and len(v)<=4)),"%P")
         for col,(unit,label) in enumerate(((3600,"ч"),(60,"мин"),(1,"сек"))):
             for row,(sign,arrow) in ((0,(1,"▲")),(2,(-1,"▼"))):
                 tk.Button(self,text=arrow,command=lambda d=sign*unit:self.step(d),repeatdelay=400,repeatinterval=80,
                           bg=BG,fg=MUTED,activebackground=HOVER,activeforeground=TEXT,relief="flat",bd=0,
-                          cursor="hand2",font=(FONT,9),pady=0).grid(row=row,column=col*2,sticky="ew")
+                          cursor="hand2",font=(FONT,9),pady=0).grid(row=row,column=col*2+1,sticky="ew")
             e=tk.Entry(self,width=4 if unit==3600 else 3,justify="center",bg=BG,fg=TEXT,insertbackground=TEXT,relief="flat",
                        highlightthickness=2,highlightbackground=DIM,highlightcolor=TEXT,font=(FONT,15),
                        validate="key",validatecommand=check)
-            e.insert(0,"00");e.grid(row=1,column=col*2)
+            e.insert(0,"00");e.grid(row=1,column=col*2+1)
             e.bind("<FocusOut>",lambda ev:self.show(self.get()))
             e.bind("<Up>",lambda ev,d=unit:self.step(d));e.bind("<Down>",lambda ev,d=unit:self.step(-d))
-            tk.Label(self,text=label,bg=PANEL,fg=MUTED,font=(FONT,10)).grid(row=3,column=col*2)
-            if col<2: tk.Label(self,text=":",bg=PANEL,fg=TEXT,font=(FONT,15)).grid(row=1,column=col*2+1,padx=2)
+            tk.Label(self,text=label,bg=PANEL,fg=MUTED,font=(FONT,10)).grid(row=3,column=col*2+1)
+            if col<2: tk.Label(self,text=":",bg=PANEL,fg=TEXT,font=(FONT,15)).grid(row=1,column=col*2+2,padx=2)
             self.entries.append(e)
     def get(self):
         h,m,sec=(int(e.get() or 0) for e in self.entries)
@@ -230,11 +235,15 @@ class Sodr:
         k=root.winfo_fpixels("1i")/96
         w=min(int(850*k),root.winfo_screenwidth()-40); h=min(int(960*k),root.winfo_screenheight()-90)
         root.geometry(f"{w}x{h}"); root.minsize(min(int(740*k),w),min(int(500*k),h)); self.k=k
-        self.busy=False; self.working=False; self.real=0.0; self.label=""
+        self.busy=False; self.working=False; self.last_sig=None; self.real=0.0; self.label=""
         self.info=None; self.destination=tk.StringVar(value=str(Path.home()/"Downloads"))
         self.mode=tk.StringVar(value="Видео"); self.format_choice=tk.StringVar(value="MP4"); self.quality=tk.StringVar(value="Лучшее доступное")
         self.status=tk.StringVar(value="Проверка компонентов…"); self.progress=tk.DoubleVar(value=0)
         self._style(); self._build()
+        root.update_idletasks()      # окно ровно по содержимому, без пустоты посередине
+        need=self.body.winfo_reqheight()+self.footer.winfo_reqheight()+4
+        h=min(need,root.winfo_screenheight()-90)
+        root.geometry(f"{w}x{h}"); root.minsize(min(int(740*k),w),min(int(420*k),h))
         root.bind_all("<Control-KeyPress>",self.layout_keys)
         dark_title(root)
         root.after(250,self.startup_check)
@@ -265,10 +274,16 @@ class Sodr:
         canvas=tk.Canvas(self.root,bg=BG,highlightthickness=0)
         bar=ttk.Scrollbar(self.root,orient="vertical",command=canvas.yview)
         canvas.configure(yscrollcommand=bar.set)
-        bar.pack(side="right",fill="y");canvas.pack(side="left",fill="both",expand=True)
+        canvas.pack(side="left",fill="both",expand=True)
         body=tk.Frame(canvas,bg=BG);item=canvas.create_window(0,0,window=body,anchor="nw")
-        body.bind("<Configure>",lambda e:canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.bind("<Configure>",lambda e:canvas.itemconfigure(item,width=e.width))
+        def sync(e=None):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            if body.winfo_reqheight()>canvas.winfo_height()+1:
+                if not bar.winfo_ismapped(): bar.pack(side="right",fill="y",before=canvas)
+            elif bar.winfo_ismapped(): bar.pack_forget()
+        body.bind("<Configure>",sync)
+        canvas.bind("<Configure>",lambda e:(canvas.itemconfigure(item,width=e.width),sync()))
+        self.body=body
         def wheel(e):
             if e.widget.winfo_toplevel() is self.root and body.winfo_height()>canvas.winfo_height():
                 canvas.yview_scroll(-int(e.delta/120),"units")
@@ -277,13 +292,21 @@ class Sodr:
     def heart(self,parent):
         key=min(assets.FRAMES,key=lambda x:abs(x-self.k))
         self.frames=[tk.PhotoImage(data=d) for d in assets.FRAMES[key]]
-        label=tk.Label(parent,image=self.frames[0],bg=BG,bd=0);label.pack(side="right")
-        shown=[0]
+        label=tk.Label(parent,image=self.frames[0],bg=BG,bd=0,cursor="hand2");label.pack(side="right")
+        words=tk.Label(parent,text="",font=(FONT,17),fg=TEXT,bg=BG);words.pack(side="right",padx=12)
+        state={"frame":0,"pop":0.0,"hide":None}
+        def love(e):
+            words.configure(text="Я тебя очень люблю");state["pop"]=time.monotonic()+0.3
+            if state["hide"]: words.after_cancel(state["hide"])
+            state["hide"]=words.after(4000,lambda:words.configure(text=""))
+        label.bind("<Button-1>",love)
         def beat():
             if self.root.state()=="iconic": label.after(500,beat);return   # свёрнуто — не тратим ресурсы
-            t=time.monotonic()%1.2                    # два удара, потом пауза
-            frame=round(min(1,sum(math.exp(-((t-x)/0.07)**2) for x in (0.15,0.42)))*5)
-            if frame!=shown[0]: shown[0]=frame;label.configure(image=self.frames[frame])
+            now=time.monotonic()
+            t=now%2.0                                  # два мягких удара раз в 2 секунды
+            frame=round(min(1,sum(math.exp(-((t-x)/0.13)**2) for x in (0.25,0.75)))*5)
+            if now<state["pop"]: frame=5
+            if frame!=state["frame"]: state["frame"]=frame;label.configure(image=self.frames[frame])
             label.after(40,beat)
         beat()
     def _build(self):
@@ -295,8 +318,8 @@ class Sodr:
         p=self.panel(body);p.pack(fill="x",padx=28,pady=5)
         tk.Label(p,text="ССЫЛКА НА МЕДИА",font=(FONT,12,"bold"),fg=MUTED,bg=PANEL).pack(anchor="w")
         row=tk.Frame(p,bg=PANEL);row.pack(fill="x",pady=(8,0))
-        self.url=tk.Entry(row,bg=PANEL2,fg=TEXT,insertbackground=TEXT,relief="flat",highlightthickness=2,highlightbackground=TEXT,highlightcolor=TEXT,font=(FONT,14));self.url.pack(side="left",fill="x",expand=True,ipady=10,padx=(0,10))
-        self.button(row,"Получить информацию",self.fetch_info).pack(side="right")
+        self.url=tk.Entry(row,bg=PANEL2,fg=TEXT,insertbackground=TEXT,relief="flat",highlightthickness=2,highlightbackground=TEXT,highlightcolor=TEXT,font=(FONT,14));self.url.pack(side="left",fill="both",expand=True,ipady=9,padx=(0,10))
+        self.button(row,"Получить информацию",self.fetch_info).pack(side="right",fill="y")
         self.details=tk.Label(p,text="Информация о видео появится здесь.",bg=PANEL,fg=MUTED,font=(FONT,13),anchor="w",justify="left");self.details.pack(fill="x",pady=(12,0))
         op=self.panel(body);op.pack(fill="x",padx=28,pady=5)
         tk.Label(op,text="ПАРАМЕТРЫ ЗАГРУЗКИ",font=(FONT,12,"bold"),fg=MUTED,bg=PANEL).pack(anchor="w")
@@ -310,22 +333,21 @@ class Sodr:
         fp=self.panel(body);fp.pack(fill="x",padx=28,pady=5)
         tk.Label(fp,text="ПАПКА СОХРАНЕНИЯ",font=(FONT,12,"bold"),fg=MUTED,bg=PANEL).pack(anchor="w")
         fr=tk.Frame(fp,bg=PANEL);fr.pack(fill="x",pady=(8,0))
-        tk.Entry(fr,textvariable=self.destination,bg=PANEL2,fg=TEXT,insertbackground=TEXT,relief="flat",highlightthickness=2,highlightbackground=TEXT,highlightcolor=TEXT,font=(FONT,13)).pack(side="left",fill="x",expand=True,ipady=8,padx=(0,10))
-        self.button(fr,"Выбрать папку",self.choose_folder,True).pack(side="right")
+        tk.Entry(fr,textvariable=self.destination,bg=PANEL2,fg=TEXT,insertbackground=TEXT,relief="flat",highlightthickness=2,highlightbackground=TEXT,highlightcolor=TEXT,font=(FONT,13)).pack(side="left",fill="both",expand=True,ipady=8,padx=(0,10))
+        self.button(fr,"Выбрать папку",self.choose_folder,True).pack(side="right",fill="y")
         bp=self.panel(self.footer);bp.pack(fill="x",padx=28,pady=(6,2))
         tk.Label(bp,textvariable=self.status,bg=PANEL,fg=MUTED,font=(FONT,13),anchor="w").pack(fill="x")
         self.bar=ttk.Progressbar(bp,variable=self.progress,maximum=100,style="Horizontal.TProgressbar");self.bar.pack(fill="x",pady=(10,12))
         br=tk.Frame(bp,bg=PANEL);br.pack(fill="x")
-        self.download_btn=self.button(br,"Скачать",self.download,large=True);self.download_btn.pack(side="left")
-        self.button(br,"Открыть папку",self.open_folder,True).pack(side="left",padx=10)
-        self.button(br,"Проверить компоненты",lambda:self.startup_check(True),True).pack(side="right")
-        tk.Label(self.footer,text=f"Загружайте материалы, на которые у вас есть права)) • версия {VERSION}",bg=BG,fg=MUTED,font=(FONT,11)).pack(pady=(0,4))
+        self.download_btn=self.button(br,"Скачать",self.download,large=True);self.download_btn.pack(side="left",fill="y")
+        self.button(br,"Открыть папку",self.open_folder,True).pack(side="left",fill="y",padx=10)
+        self.button(br,"Проверить компоненты",lambda:self.startup_check(True),True).pack(side="right",fill="y")
+        tk.Label(self.footer,text=f"Загружайте материалы, на которые у вас есть права. • версия {VERSION}",bg=BG,fg=MUTED,font=(FONT,11)).pack(pady=(0,4))
     def clip_panel(self,cp):
-        tk.Label(cp,text="ФРАГМЕНТ (по нулям - всё видео)",font=(FONT,12,"bold"),fg=MUTED,bg=PANEL).pack(anchor="w")
+        tk.Label(cp,text="ФРАГМЕНТ (по нулям — всё видео)",font=(FONT,12,"bold"),fg=MUTED,bg=PANEL).pack(anchor="w")
         row=tk.Frame(cp,bg=PANEL);row.pack(anchor="w",pady=(4,0))
         for attr,label in (("start","С"),("end","По")):
-            tk.Label(row,text=label,bg=PANEL,fg=TEXT,font=(FONT,14)).pack(side="left",padx=(0,8))
-            box=TimeInput(row);box.pack(side="left",padx=(0,36));setattr(self,attr,box)
+            box=TimeInput(row,label);box.pack(side="left",padx=(0,40));setattr(self,attr,box)
     def panel(self,parent):
         frame=tk.Frame(parent,bg=PANEL,padx=20,pady=11)
         c=tk.Canvas(frame,bg=PANEL,highlightthickness=0)
@@ -456,17 +478,20 @@ class Sodr:
         dur=self.info.get("duration")
         if end is not None and end<=start: messagebox.showwarning("Фрагмент","Конец фрагмента должен быть позже начала.");return
         if dur and start>=dur: messagebox.showwarning("Фрагмент","Начало фрагмента позже конца видео.");return
+        sig=(self.url.get().strip(),self.mode.get(),self.format_choice.get(),self.quality.get(),start,end,dest)
+        again=sig==self.last_sig
+        if again and not messagebox.askyesno("Скачать повторно?","Это уже скачано с такими же настройками.\nСкачать ещё раз?"): return
         clip=None if not start and end is None else (start,end)
         if clip and not (FFMPEG_EXE.exists() or shutil.which("ffmpeg")):
             messagebox.showwarning("Нужен FFmpeg","Для фрагмента установите FFmpeg («Проверить компоненты»).");return
         os.makedirs(dest,exist_ok=True);self.download_btn.configure(state="disabled");self.busy=True
         length=((end or dur or 0)-start) if clip else 0      # длина фрагмента в секундах
         self.progress_start("Скачиваю",length*0.7+8 if clip else min(600,(dur or 240)/6))
-        threading.Thread(target=self.download_worker,args=(dest,clip,length if clip else 0),daemon=True).start()
+        threading.Thread(target=self.download_worker,args=(dest,clip,length if clip else 0,sig,again),daemon=True).start()
     def stop_bar(self):
         self.working=False;self.busy=False
         self.download_btn.configure(state="normal")
-    def download_worker(self,dest,clip=None,length=0):
+    def download_worker(self,dest,clip=None,length=0,sig=None,again=False):
         exe=str(YT_DLP_EXE) if YT_DLP_EXE.exists() else shutil.which("yt-dlp")
         mode=self.mode.get();fmt=self.format_choice.get();quality=self.quality.get()
         args=[exe,"--newline","--no-playlist","-N","4","--no-warnings","--encoding","utf-8","-o",os.path.join(dest,"%(title)s.%(ext)s")]
@@ -478,6 +503,7 @@ class Sodr:
             selector=f"bestvideo{limit}+bestaudio/best{limit}/best"
             if fmt=="WebM": selector=f"bestvideo[ext=webm]{limit}+bestaudio[ext=webm]/best[ext=webm]{limit}"
             args+=["-f",selector,"--merge-output-format",fmt.lower()]
+        if again: args+=["--force-overwrites"]
         if FFMPEG_EXE.exists(): args+=["--ffmpeg-location",str(FFMPEG_EXE.parent)]
         if clip:
             a,b=clip
@@ -507,7 +533,7 @@ class Sodr:
                 if value is not None: self.real=max(self.real,value)
             code=proc.wait()
             if code:raise RuntimeError("\n".join(errors[-3:])[:900] or f"yt-dlp завершился с кодом {code}.")
-            self.root.after(0,lambda:self.progress_stop(True,"Готово. Файл сохранён."))
+            self.last_sig=sig;self.root.after(0,lambda:self.progress_stop(True,"Готово. Файл сохранён."))
         except Exception as e:
             text=str(e)
             self.root.after(0,lambda:(self.progress_stop(False,"Ошибка загрузки."),messagebox.showerror("Ошибка загрузки",text)))
